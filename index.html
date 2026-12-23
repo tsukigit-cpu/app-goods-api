@@ -1,0 +1,654 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+ content="width=device-width, initial-scale=1, maximum-scale=1">
+
+<title>スマホ在庫管理</title>
+
+<!-- QR・バーコード読み取りライブラリ -->
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: sans-serif;
+  background: #f1f4f8;
+  margin: 0;
+  padding: 12px;
+}
+
+.container {
+  max-width: 480px;
+  margin: auto;
+}
+
+h2 {
+  text-align: center;
+  color: #164a83;
+}
+
+.box {
+  background: white;
+  padding: 15px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  box-shadow: 0 2px 7px #ddd;
+}
+
+label {
+  display: block;
+  font-weight: bold;
+  margin-top: 12px;
+}
+
+input, select, button {
+  width: 100%;
+  padding: 14px;
+  margin-top: 7px;
+  font-size: 17px;
+  border-radius: 8px;
+}
+
+input, select {
+  border: 1px solid #ccc;
+  background: white;
+}
+
+button {
+  border: none;
+  background: #1769aa;
+  color: white;
+  font-weight: bold;
+}
+
+button:disabled {
+  background: #999;
+}
+
+.buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.buttons button {
+  margin-top: 12px;
+}
+
+.active-in {
+  background: #16834a !important;
+}
+
+.active-out {
+  background: #1769aa !important;
+}
+
+.gray {
+  background: #666;
+}
+
+#reader {
+  width: 100%;
+  overflow: hidden;
+}
+
+#status {
+  text-align: center;
+  padding: 12px;
+  font-weight: bold;
+  white-space: pre-wrap;
+}
+
+.result {
+  background: #e7f4e9;
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 10px;
+  text-align: center;
+  line-height: 1.8;
+}
+
+.error {
+  background: #fff0f0;
+  color: #b00020;
+}
+
+.small {
+  color: #666;
+  font-size: 12px;
+  text-align: center;
+}
+
+.count {
+  text-align: center;
+  font-size: 30px;
+  font-weight: bold;
+  color: #1769aa;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h2>スマホ在庫管理</h2>
+
+<!-- 入出庫区分 -->
+<div class="box">
+
+  <h3>① 入出庫区分</h3>
+
+  <div class="buttons">
+    <button id="outBtn"
+      class="active-out"
+      onclick="setType('出庫')">
+      出庫
+    </button>
+
+    <button id="inBtn"
+      onclick="setType('入庫')">
+      入庫
+    </button>
+  </div>
+
+  <p id="typeStatus" class="small">現在：出庫</p>
+
+</div>
+
+
+<!-- 数量 -->
+<div class="box">
+
+  <h3>② 処理数量</h3>
+
+  <label>1商品あたりの数量</label>
+
+  <input type="number"
+    id="qty"
+    value="1"
+    min="1"
+    step="1"
+    inputmode="numeric">
+
+  <p class="small">
+    読み取った商品ごとに、この数量を加算・減算します。
+  </p>
+
+</div>
+
+
+<!-- カメラ -->
+<div class="box">
+
+  <h3>③ 商品コード読み取り</h3>
+
+  <div id="reader"></div>
+
+  <button id="startBtn" onclick="startCamera()">
+    カメラを起動する
+  </button>
+
+  <button id="stopBtn"
+    class="gray"
+    onclick="stopCamera()">
+    読み取りを終了する
+  </button>
+
+  <p class="small">
+    QRコード・JANコード・CODE128・CODE39対応
+  </p>
+
+</div>
+
+
+<!-- 処理結果 -->
+<div class="box">
+
+  <h3>④ 処理結果</h3>
+
+  <div id="status">
+    入出庫区分と数量を確認してカメラを起動してください。
+  </div>
+
+  <div id="result"></div>
+
+  <label>今回読み取った商品コード</label>
+
+  <input id="lastCode" type="text" readonly>
+
+  <label>今回の商品名</label>
+
+  <input id="lastName" type="text" readonly>
+
+  <label>更新後の在庫数</label>
+
+  <div class="count" id="lastStock">---</div>
+
+  <label>今回の処理件数</label>
+
+  <div class="count" id="totalCount">0</div>
+
+</div>
+
+</div>
+
+
+<script>
+
+// ====================================
+// ★ GASのWebアプリURLを設定
+// ====================================
+
+const GAS_URL =
+"https://script.google.com/macros/s/XXXXXXXX/exec";
+
+
+// ====================================
+// 初期設定
+// ====================================
+
+let scanner = null;
+
+let cameraRunning = false;
+
+let processing = false;
+
+let selectedType = "出庫";
+
+let totalCount = 0;
+
+
+// 対応コード
+const formats = [
+  Html5QrcodeSupportedFormats.QR_CODE,
+  Html5QrcodeSupportedFormats.EAN_13,
+  Html5QrcodeSupportedFormats.EAN_8,
+  Html5QrcodeSupportedFormats.CODE_128,
+  Html5QrcodeSupportedFormats.CODE_39,
+  Html5QrcodeSupportedFormats.UPC_A,
+  Html5QrcodeSupportedFormats.UPC_E,
+  Html5QrcodeSupportedFormats.ITF
+];
+
+
+// ====================================
+// 入出庫区分
+// ====================================
+
+function setType(type) {
+
+  selectedType = type;
+
+  document.getElementById("outBtn")
+    .className = type === "出庫"
+      ? "active-out"
+      : "";
+
+  document.getElementById("inBtn")
+    .className = type === "入庫"
+      ? "active-in"
+      : "";
+
+  document.getElementById("typeStatus").textContent =
+    "現在：" + type;
+
+}
+
+
+// ====================================
+// カメラ起動
+// ====================================
+
+async function startCamera() {
+
+  if (cameraRunning) return;
+
+  if (typeof Html5Qrcode === "undefined") {
+    showStatus("読み取りライブラリを読み込めません。");
+    return;
+  }
+
+  if (!window.isSecureContext ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia) {
+
+    showStatus("HTTPS接続またはカメラ設定を確認してください。");
+    return;
+  }
+
+  try {
+
+    showStatus("カメラを起動しています...");
+
+    if (!scanner) {
+      scanner = new Html5Qrcode("reader", {
+        formatsToSupport: formats,
+        verbose: false
+      });
+    }
+
+    await scanner.start(
+
+      { facingMode: "environment" },
+
+      {
+        fps: 10,
+
+        qrbox: (width, height) => ({
+          width: Math.floor(Math.min(width * 0.85, 300)),
+          height: Math.floor(Math.min(height * 0.45, 180))
+        }),
+
+        aspectRatio: 1.0
+      },
+
+      onScanSuccess,
+
+      () => {}
+
+    );
+
+    cameraRunning = true;
+
+    document.getElementById("startBtn").disabled = true;
+
+    showStatus(
+      "読み取り中です。\n商品コードをカメラに向けてください。"
+    );
+
+  } catch(err) {
+
+    showStatus(
+      "カメラ起動エラー：\n" +
+      (err.message || String(err))
+    );
+
+    cameraRunning = false;
+
+    if (scanner) {
+      try {
+        await scanner.clear();
+      } catch(e) {}
+
+      scanner = null;
+    }
+
+  }
+
+}
+
+
+// ====================================
+// 読み取り成功
+// ====================================
+
+function onScanSuccess(decodedText) {
+
+  if (processing) return;
+
+  processing = true;
+
+  document.getElementById("lastCode").value = decodedText;
+
+  // 二重読み取りを防止するため一時停止
+  scanner.pause(true);
+
+  sendStockData(decodedText);
+
+}
+
+
+// ====================================
+// 在庫更新
+// ====================================
+
+function sendStockData(code) {
+
+  const qty = Number(
+    document.getElementById("qty").value
+  );
+
+  if (!Number.isSafeInteger(qty) || qty <= 0) {
+
+    showStatus("数量は1以上の整数にしてください。");
+
+    resumeScanner();
+    return;
+  }
+
+  if (GAS_URL.includes("XXXXXXXX")) {
+
+    showStatus("GASのURLを設定してください。");
+
+    resumeScanner();
+    return;
+  }
+
+  showStatus(
+    code + "\n" +
+    selectedType + "処理中..."
+  );
+
+  const callbackName =
+    "stockCallback_" +
+    Date.now() + "_" +
+    Math.floor(Math.random() * 1000000);
+
+  const params = new URLSearchParams({
+    action: "update",
+    code: code,
+    type: selectedType,
+    qty: String(qty),
+    callback: callbackName
+  });
+
+  const script = document.createElement("script");
+
+  let finished = false;
+
+  const timeout = setTimeout(() => {
+
+    finishError("通信タイムアウト。通信環境を確認してください。");
+
+  }, 20000);
+
+
+  function cleanup() {
+
+    clearTimeout(timeout);
+
+    delete window[callbackName];
+
+    script.remove();
+
+  }
+
+
+  function finishError(message) {
+
+    if (finished) return;
+
+    finished = true;
+
+    cleanup();
+
+    showStatus(message);
+
+    resumeScanner();
+
+  }
+
+
+  window[callbackName] = function(data) {
+
+    if (finished) return;
+
+    finished = true;
+
+    cleanup();
+
+    if (data.success) {
+
+      totalCount++;
+
+      document.getElementById("lastCode").value =
+        data.code;
+
+      document.getElementById("lastName").value =
+        data.itemName;
+
+      document.getElementById("lastStock").textContent =
+        data.stock + " 個";
+
+      document.getElementById("totalCount").textContent =
+        totalCount;
+
+      document.getElementById("result").innerHTML =
+        '<div class="result">' +
+        '<strong>' + escapeHTML(data.itemName) + '</strong><br>' +
+        escapeHTML(data.type) + '：' +
+        escapeHTML(String(data.qty)) + '個<br>' +
+        '更新後在庫：' +
+        escapeHTML(String(data.stock)) + '個' +
+        '</div>';
+
+      showStatus("✓ 在庫更新完了");
+
+    } else {
+
+      document.getElementById("result").innerHTML =
+        '<div class="result error">' +
+        escapeHTML(data.message || "更新できませんでした") +
+        '</div>';
+
+      showStatus("商品を確認してください。");
+
+    }
+
+    // 次の商品を読み取る
+    resumeScanner();
+
+  };
+
+
+  script.onerror = function() {
+
+    finishError(
+      "GAS通信エラー。URL・公開設定を確認してください。"
+    );
+
+  };
+
+
+  script.src = GAS_URL + "?" + params.toString();
+
+  document.body.appendChild(script);
+
+}
+
+
+// ====================================
+// カメラ読み取り再開
+// ====================================
+
+function resumeScanner() {
+
+  setTimeout(() => {
+
+    processing = false;
+
+    if (scanner && cameraRunning) {
+
+      try {
+
+        scanner.resume();
+
+        showStatus(
+          "次の商品を読み取ってください。"
+        );
+
+      } catch(err) {
+
+        showStatus("読み取り再開エラー：" + err.message);
+
+      }
+
+    }
+
+  }, 800);
+
+}
+
+
+// ====================================
+// カメラ停止
+// ====================================
+
+async function stopCamera() {
+
+  if (!scanner || !cameraRunning) return;
+
+  try {
+
+    await scanner.stop();
+
+    await scanner.clear();
+
+  } catch(err) {
+
+    console.error(err);
+
+  }
+
+  scanner = null;
+
+  cameraRunning = false;
+
+  processing = false;
+
+  document.getElementById("startBtn").disabled = false;
+
+  showStatus("読み取りを終了しました。");
+
+}
+
+
+// ====================================
+// HTML表示用の安全処理
+// ====================================
+
+function escapeHTML(value) {
+
+  return String(value).replace(/[&<>"']/g, c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[c]);
+
+}
+
+
+// ====================================
+// 状態表示
+// ====================================
+
+function showStatus(message) {
+
+  document.getElementById("status").textContent =
+    message;
+
+}
+
+</script>
+
+</body>
+</html>
